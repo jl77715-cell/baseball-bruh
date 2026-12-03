@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Super Pixel Baseball</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    body {
+      margin: 0;
+      background: #1a1c2c;
+      color: #f4f4f4;
+      font-family: 'Courier New', Courier, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 26px;
+      color: #ffcd75;
+      text-shadow: 3px 3px #b13e53;
+    }
+    .scoreboard {
+      display: flex;
+      gap: 18px;
+      background: #29366f;
+      border: 4px solid #f4f4f4;
+      padding: 8px 18px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+      font-weight: bold;
+      font-size: 15px;
+    }
+    .stat span { color: #ffcd75; }
+    canvas {
+      background: #38b764;
+      border: 6px solid #f4f4f4;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .controls {
+      margin-top: 10px;
+      font-size: 14px;
+      color: #94b0c2;
+    }
+    kbd {
+      background: #333c57;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid #566c86;
+      color: #fff;
+    }
+    #errBox {
+      color: #ff6b6b;
+      font-weight: bold;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>⚾ SUPER PIXEL BASEBALL</h1>
+
+  <div class="scoreboard">
+    <div class="stat">INNING: <span id="inning">1/3</span></div>
+    <div class="stat">RUNS: <span id="runs">0</span></div>
+    <div class="stat">OUTS: <span id="outs">0</span></div>
+    <div class="stat">STRIKES: <span id="strikes">0</span></div>
+    <div class="stat">PITCH: <span id="pitchType">READY</span></div>
+  </div>
+
+  <canvas id="game" width="600" height="560"></canvas>
+  <div id="errBox"></div>
+
+  <div class="controls">
+    Move: <kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> &nbsp;|&nbsp;
+    Swing / Start: <kbd>SPACE</kbd> or <strong>Click Screen</strong>
+  </div>
+
+<script>
+window.onerror = function(msg, url, line) {
+  document.getElementById("errBox").textContent = "Error on line " + line + ": " + msg;
+};
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+const uiInning = document.getElementById("inning");
+const uiRuns = document.getElementById("runs");
+const uiOuts = document.getElementById("outs");
+const uiStrikes = document.getElementById("strikes");
+const uiPitch = document.getElementById("pitchType");
+
+// Safe Audio Setup
+let audioCtx = null;
+function playSound(type) {
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") audioCtx.resume();
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+
+    if (type === "swing") {
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(300, now);
+      osc.frequency.exponentialRampToValueAtTime(80, now + 0.12);
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    } else if (type === "hit") {
+      osc.type = "square";
+      osc.frequency.setValueAtTime(180, now);
+      osc.frequency.exponentialRampToValueAtTime(600, now + 0.15);
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } else if (type === "homerun") {
+      osc.type = "sawtooth";
+      [440, 554, 659, 880].forEach(function(freq, i) {
+        osc.frequency.setValueAtTime(freq, now + i * 0.1);
+      });
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    } else if (type === "out") {
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.linearRampToValueAtTime(90, now + 0.25);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    } else if (type === "score") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.1);
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    }
+  } catch (e) {}
+}
+
+let state = "TITLE";
+let messageText = "";
+let messageTimer = 0;
+
+let inning = 1;
+const maxInnings = 3;
+let runs = 0;
+let outs = 0;
+let strikes = 0;
+let bases = [false, false, false];
+
+const HOME = { x: 300, y: 490 };
+const FIRST = { x: 440, y: 350 };
+const SECOND = { x: 300, y: 210 };
+const THIRD = { x: 160, y: 350 };
+const MOUND = { x: 300, y: 355 };
+
+let batter = { x: 268, y: 485, swingTimer: 0 };
+let keys = {};
+
+let ball = {
+  x: MOUND.x, y: MOUND.y, z: 10,
+  vx: 0, vy: 0, vz: 0,
+  type: "FASTBALL",
+  curve: 0,
+  active: false,
+  hit: false,
+  pitchTimer: 50,
+  nextAction: null
+};
+
+const baseFielders = [
+  { x: 300, y: 355 },
+  { x: 430, y: 330 },
+  { x: 360, y: 230 },
+  { x: 240, y: 230 },
+  { x: 170, y: 330 },
+  { x: 120, y: 140 },
+  { x: 300, y: 95 },
+  { x: 480, y: 140 }
+];
+let fielders = JSON.parse(JSON.stringify(baseFielders));
+let activeRunners = [];
+
+function handleAction() {
+  if (state === "TITLE" || state === "GAME_OVER") {
+    resetGame();
+  } else if (state === "PITCHING" && batter.swingTimer === 0) {
+    swingBat();
+  }
+}
+
+window.addEventListener("keydown", function(e) {
+  keys[e.code] = true;
+  if (e.code === "Space") {
+    e.preventDefault();
+    handleAction();
+  }
+});
+window.addEventListener("keyup", function(e) { keys[e.code] = false; });
+canvas.addEventListener("mousedown", handleAction);
+
+function resetGame() {
+  inning = 1;
+  runs = 0;
+  outs = 0;
+  strikes = 0;
+  bases = [false, false, false];
+  state = "PITCHING";
+  preparePitch();
+  updateUI();
+}
+
+function showMessage(text, duration, nextAction) {
+  state = "MESSAGE";
+  messageText = text;
+  messageTimer = duration;
+  ball.nextAction = nextAction;
+}
+
+function preparePitch() {
+  fielders = JSON.parse(JSON.stringify(baseFielders));
+  activeRunners = [];
+  ball.x = MOUND.x;
+  ball.y = MOUND.y;
+  ball.z = 8;
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.vz = 0;
+  ball.active = false;
+  ball.hit = false;
+  ball.pitchTimer = 45;
+  uiPitch.textContent = "WINDUP...";
+}
+
+function throwPitch() {
+  const types = [
+    { name: "FASTBALL", speed: 6.4, curve: 0 },
+    { name: "CURVEBALL", speed: 4.6, curve: 0.07 },
+    { name: "SLIDER", speed: 5.5, curve: -0.05 },
+    { name: "CHANGEUP", speed: 3.9, curve: 0.01 }
+  ];
+  const pick = types[Math.floor(Math.random() * types.length)];
+  ball.type = pick.name;
+  ball.vy = pick.speed;
+  ball.vx = (Math.random() - 0.5) * 0.7 - (pick.curve * 20);
+  ball.curve = pick.curve;
+  ball.active = true;
+  uiPitch.textContent = pick.name;
+}
+
+function swingBat() {
+  batter.swingTimer = 16;
+  playSound("swing");
+
+  if (!ball.active || ball.hit) return;
+
+  const batX = batter.x + 32;
+  const batY = batter.y + 5;
+  const dx = ball.x - batX;
+  const dy = ball.y - batY;
+
+  if (Math.abs(dx) < 30 && Math.abs(dy) < 28) {
+    ball.hit = true;
+    strikes = 0;
+    state = "IN_PLAY";
+
+    const timingOffset = dy / 28;
+    const power = 7.5 + (1 - Math.abs(dx) / 30) * 5.5;
+
+    ball.vx = timingOffset * 7 + (Math.random() - 0.5) * 2;
+    ball.vy = -power;
+    ball.vz = 5.5 + Math.random() * 3.5;
+
+    const angle = Math.atan2(HOME.y - (HOME.y + ball.vy * 10), ball.vx * 10);
+    if (angle < Math.PI * 0.24 || angle > Math.PI * 0.76) {
+      playSound("hit");
+      if (strikes < 2) strikes++;
+      updateUI();
+      showMessage("FOUL BALL!", 50, function() {
+        state = "PITCHING";
+        preparePitch();
+      });
+      return;
+    }
+
+    playSound("hit");
+    spawnRunners();
+  }
+}
+
+function spawnRunners() {
+  activeRunners = [{ x: HOME.x, y: HOME.y, target: FIRST }];
+  if (bases[0]) activeRunners.push({ x: FIRST.x, y: FIRST.y, target: SECOND });
+  if (bases[1]) activeRunners.push({ x: SECOND.x, y: SECOND.y, target: THIRD });
+  if (bases[2]) activeRunners.push({ x: THIRD.x, y: THIRD.y, target: HOME });
+}
+
+function advanceRunners(numBases) {
+  let runsScored = 0;
+  let newBases = [false, false, false];
+
+  for (let i = 2; i >= 0; i--) {
+    if (bases[i]) {
+      if (i + numBases >= 3) runsScored++;
+      else newBases[i + numBases] = true;
+    }
+  }
+
+  if (numBases >= 4) runsScored++;
+  else newBases[numBases - 1] = true;
+
+  bases = newBases;
+  if (runsScored > 0) {
+    runs += runsScored;
+    playSound("score");
+  }
+  updateUI();
+}
+
+function recordOut(reason) {
+  outs++;
+  strikes = 0;
+  playSound("out");
+  updateUI();
+
+  if (outs >= 3) {
+    if (inning >= maxInnings) {
+      showMessage("GAME OVER! FINAL SCORE: " + runs, 130, function() {
+        state = "GAME_OVER";
+      });
+    } else {
+      showMessage(reason + " - END OF INNING " + inning, 85, function() {
+        inning++;
+        outs = 0;
+        bases = [false, false, false];
+        updateUI();
+        state = "PITCHING";
+        preparePitch();
+      });
+    }
+  } else {
+    showMessage(reason, 60, function() {
+      state = "PITCHING";
+      preparePitch();
+    });
+  }
+}
+
+function updateUI() {
+  uiInning.textContent = inning + "/" + maxInnings;
+  uiRuns.textContent = runs;
+  uiOuts.textContent = outs;
+  uiStrikes.textContent = strikes;
+}
+
+function update() {
+  if (keys["ArrowLeft"] || keys["KeyA"]) batter.x = Math.max(245, batter.x - 3);
+  if (keys["ArrowRight"] || keys["KeyD"]) batter.x = Math.min(285, batter.x + 3);
+  if (batter.swingTimer > 0) batter.swingTimer--;
+
+  if (state === "MESSAGE") {
+    messageTimer--;
+    if (messageTimer <= 0 && ball.nextAction) ball.nextAction();
+    return;
+  }
+
+  if (state === "PITCHING") {
+Use code with caution.
+if (!ball.active) {
+ball.pitchTimer--;
+if (ball.pitchTimer <= 0) throwPitch();
+} else {
+ball.vx += ball.curve;
+ball.x += ball.vx;
+ball.y += ball.vy;
+if (ball.y > 525) {
+ball.active = false;
+if (ball.x >= 278 && ball.x <= 322) {
+strikes++;
+updateUI();
+if (strikes >= 3) {
+recordOut("STRIKEOUT!");
+} else {
+showMessage("STRIKE " + strikes + "!", 45, function() {
+state = "PITCHING";
+preparePitch();
+});
+}
+} else {
+showMessage("BALL (OUTSIDE)", 45, function() {
+state = "PITCHING";
+preparePitch();
+});
+}
+}
+}
+}
+if (state === "IN_PLAY") {
+ball.x += ball.vx;
+ball.y += ball.vy;
+ball.z += ball.vz;
+ball.vz -= 0.25;
+if (ball.z <= 0) {
+ball.z = 0;
+if (Math.abs(ball.vz) > 1.2) {
+ball.vz = -ball.vz * 0.5;
+ball.vx *= 0.82;
+ball.vy *= 0.82;
+} else {
+ball.vz = 0;
+ball.vx *= 0.94;
+ball.vy *= 0.94;
+}
+}
+for (let i = 0; i < activeRunners.length; i++) {
+let r = activeRunners[i];
+let dx = r.target.x - r.x;
+let dy = r.target.y - r.y;
+let dist = Math.hypot(dx, dy);
+if (dist > 3) {
+r.x += (dx / dist) * 2.8;
+r.y += (dy / dist) * 2.8;
+}
+}
+const distFromHome = Math.hypot(ball.x - HOME.x, ball.y - HOME.y);
+if (distFromHome > 440 && ball.y < 240) {
+playSound("homerun");
+advanceRunners(4);
+showMessage("HOME RUN!!", 90, function() {
+state = "PITCHING";
+preparePitch();
+});
+return;
+}
+let caught = false;
+for (let i = 0; i < fielders.length; i++) {
+let f = fielders[i];
+let dx = ball.x - f.x;
+let dy = ball.y - f.y;
+let dist = Math.hypot(dx, dy);
+if (dist > 4) {
+f.x += (dx / dist) * 2.3;
+f.y += (dy / dist) * 2.3;
+}
+if (dist < 14 && ball.z < 14) caught = true;
+}
+if (caught) {
+if (ball.z > 2) {
+recordOut("FLY OUT!");
+} else if (distFromHome < 200 && Math.random() < 0.65) {
+recordOut("GROUND OUT!");
+} else {
+advanceRunners(1);
+showMessage("BASE HIT! (SINGLE)", 60, function() {
+state = "PITCHING";
+preparePitch();
+});
+}
+return;
+}
+if (Math.hypot(ball.vx, ball.vy) < 0.4 && ball.z === 0) {
+const hitType = distFromHome > 320 ? 3 : 2;
+const label = hitType === 3 ? "TRIPLE!!" : "DOUBLE!";
+advanceRunners(hitType);
+showMessage(label, 65, function() {
+state = "PITCHING";
+preparePitch();
+});
+}
+}
+}
+function drawPixelPlayer(x, y, jerseyColor, hatColor, hasBat, swinging) {
+const px = Math.round(x);
+const py = Math.round(y);
+ctx.fillStyle = "rgba(0,0,0,0.25)";
+ctx.fillRect(px - 7, py + 6, 14, 4);
+ctx.fillStyle = "#f4f4f4";
+ctx.fillRect(px - 5, py, 4, 7);
+ctx.fillRect(px + 1, py, 4, 7);
+ctx.fillStyle = jerseyColor;
+ctx.fillRect(px - 6, py - 9, 12, 10);
+ctx.fillStyle = "#ffccaa";
+ctx.fillRect(px - 5, py - 17, 10, 8);
+ctx.fillStyle = hatColor;
+ctx.fillRect(px - 5, py - 20, 10, 4);
+ctx.fillRect(px - 2, py - 18, 9, 2);
+if (hasBat) {
+ctx.fillStyle = "#d9a066";
+if (swinging) ctx.fillRect(px + 6, py - 8, 28, 5);
+else ctx.fillRect(px - 8, py - 24, 4, 18);
+}
+}
+function drawBase(pos, occupied) {
+ctx.save();
+ctx.translate(pos.x, pos.y);
+ctx.rotate(Math.PI / 4);
+ctx.fillStyle = occupied ? "#ffcd75" : "#f4f4f4";
+ctx.fillRect(-8, -8, 16, 16);
+if (occupied) {
+ctx.strokeStyle = "#b13e53";
+ctx.lineWidth = 2;
+ctx.strokeRect(-8, -8, 16, 16);
+}
+ctx.restore();
+}
+function drawField() {
+ctx.fillStyle = "#38b764";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.fillStyle = "#2f9e56";
+for (let i = 0; i < 600; i += 60) {
+ctx.fillRect(0, i, 600, 30);
+}
+ctx.strokeStyle = "#a77b5b";
+ctx.lineWidth = 20;
+ctx.beginPath();
+ctx.arc(HOME.x, HOME.y, 440, Math.PI * 1.22, Math.PI * 1.78);
+ctx.stroke();
+ctx.strokeStyle = "#29366f";
+ctx.lineWidth = 8;
+ctx.beginPath();
+ctx.arc(HOME.x, HOME.y, 452, Math.PI * 1.22, Math.PI * 1.78);
+ctx.stroke();
+ctx.fillStyle = "#d9a066";
+ctx.beginPath();
+ctx.moveTo(HOME.x, HOME.y + 25);
+ctx.lineTo(FIRST.x + 28, FIRST.y);
+ctx.lineTo(SECOND.x, SECOND.y - 28);
+ctx.lineTo(THIRD.x - 28, THIRD.y);
+ctx.closePath();
+ctx.fill();
+ctx.fillStyle = "#38b764";
+ctx.beginPath();
+ctx.moveTo(HOME.x, HOME.y - 42);
+ctx.lineTo(FIRST.x - 42, FIRST.y);
+ctx.lineTo(SECOND.x, SECOND.y + 42);
+ctx.lineTo(THIRD.x + 42, THIRD.y);
+ctx.closePath();
+ctx.fill();
+ctx.strokeStyle = "#f4f4f4";
+ctx.lineWidth = 3;
+ctx.beginPath();
+ctx.moveTo(HOME.x, HOME.y);
+ctx.lineTo(0, 190);
+ctx.moveTo(HOME.x, HOME.y);
+ctx.lineTo(600, 190);
+ctx.stroke();
+ctx.fillStyle = "#d9a066";
+ctx.beginPath();
+ctx.arc(MOUND.x, MOUND.y, 22, 0, Math.PI * 2);
+ctx.fill();
+ctx.fillStyle = "#f4f4f4";
+ctx.fillRect(MOUND.x - 8, MOUND.y - 2, 16, 4);
+drawBase(FIRST, bases[0]);
+drawBase(SECOND, bases[1]);
+drawBase(THIRD, bases[2]);
+ctx.fillStyle = "#f4f4f4";
+ctx.fillRect(HOME.x - 10, HOME.y - 6, 20, 12);
+ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+ctx.lineWidth = 2;
+ctx.strokeRect(HOME.x - 18, HOME.y - 12, 36, 24);
+}
+function draw() {
+drawField();
+for (let i = 0; i < fielders.length; i++) {
+drawPixelPlayer(fielders[i].x, fielders[i].y, "#b13e53", "#b13e53", false, false);
+}
+if (state === "IN_PLAY") {
+for (let i = 0; i < activeRunners.length; i++) {
+drawPixelPlayer(activeRunners[i].x, activeRunners[i].y, "#3b5dc9", "#3b5dc9", false, false);
+}
+} else {
+if (bases[0]) drawPixelPlayer(FIRST.x + 12, FIRST.y - 8, "#3b5dc9", "#3b5dc9", false, false);
+if (bases[1]) drawPixelPlayer(SECOND.x + 12, SECOND.y - 8, "#3b5dc9", "#3b5dc9", false, false);
+if (bases[2]) drawPixelPlayer(THIRD.x - 12, THIRD.y - 8, "#3b5dc9", "#3b5dc9", false, false);
+}
+drawPixelPlayer(batter.x, batter.y, "#3b5dc9", "#3b5dc9", true, batter.swingTimer > 0);
+if (ball.active || state === "IN_PLAY") {
+ctx.fillStyle = "rgba(0,0,0,0.35)";
+ctx.beginPath();
+ctx.arc(ball.x, ball.y, 4, 0, Math.PI * 2);
+ctx.fill();
+const radius = 4.5 + ball.z * 0.12;
+ctx.fillStyle = "#ffffff";
+ctx.beginPath();
+ctx.arc(ball.x, ball.y - ball.z, radius, 0, Math.PI * 2);
+ctx.fill();
+ctx.strokeStyle = "#b13e53";
+ctx.lineWidth = 1;
+ctx.stroke();
+}
+if (state === "TITLE" || state === "GAME_OVER" || state === "MESSAGE") {
+ctx.fillStyle = "rgba(26, 28, 44, 0.82)";
+ctx.fillRect(80, 230, 440, 100);
+ctx.strokeStyle = "#ffcd75";
+ctx.lineWidth = 4;
+ctx.strokeRect(80, 230, 440, 100);
+ctx.fillStyle = "#ffffff";
+ctx.font = "bold 22px 'Courier New', monospace";
+ctx.textAlign = "center";
+if (state === "TITLE") {
+ctx.fillText("READY TO PLAY BALL!", 300, 272);
+ctx.font = "16px 'Courier New', monospace";
+ctx.fillStyle = "#ffcd75";
+ctx.fillText("PRESS SPACE OR CLICK TO START", 300, 305);
+} else if (state === "GAME_OVER") {
+ctx.fillText("FINAL SCORE: " + runs + " RUNS", 300, 272);
+ctx.font = "16px 'Courier New', monospace";
+ctx.fillStyle = "#ffcd75";
+ctx.fillText("PRESS SPACE OR CLICK TO REPLAY", 300, 305);
+} else if (state === "MESSAGE") {
+ctx.fillStyle = "#ffcd75";
+ctx.fillText(messageText, 300, 288);
+}
+}
+}
+function gameLoop() {
+update();
+draw();
+requestAnimationFrame(gameLoop);
+}
+gameLoop();
+
+
