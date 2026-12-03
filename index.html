@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Super Pixel Baseball</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    body {
+      margin: 0;
+      background: #1a1c2c;
+      color: #f4f4f4;
+      font-family: 'Courier New', Courier, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    .header {
+      text-align: center;
+      margin-bottom: 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 28px;
+      color: #ffcd75;
+      text-shadow: 3px 3px #b13e53;
+      letter-spacing: 2px;
+    }
+    .scoreboard {
+      display: flex;
+      gap: 20px;
+      background: #29366f;
+      border: 4px solid #f4f4f4;
+      padding: 8px 20px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+      font-weight: bold;
+      font-size: 16px;
+      box-shadow: 0 4px 0 #111;
+    }
+    .stat span { color: #ffcd75; }
+    canvas {
+      background: #38b764;
+      border: 6px solid #f4f4f4;
+      border-radius: 8px;
+      box-shadow: 0 8px 0 #111;
+      image-rendering: pixelated;
+    }
+    .controls {
+      margin-top: 12px;
+      font-size: 14px;
+      color: #94b0c2;
+      text-align: center;
+    }
+    kbd {
+      background: #333c57;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid #566c86;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <h1>⚾ SUPER PIXEL BASEBALL</h1>
+  </div>
+
+  <div class="scoreboard">
+    <div class="stat">INNING: <span id="inning">1/3</span></div>
+    <div class="stat">RUNS: <span id="runs">0</span></div>
+    <div class="stat">OUTS: <span id="outs">0</span></div>
+    <div class="stat">STRIKES: <span id="strikes">0</span></div>
+    <div class="stat">PITCH: <span id="pitchType">READY</span></div>
+  </div>
+
+  <canvas id="game" width="600" height="600"></canvas>
+
+  <div class="controls">
+    Move Batter: <kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> &nbsp;|&nbsp;
+    Swing / Start: <kbd>SPACE</kbd>
+  </div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+// UI Elements
+const uiInning = document.getElementById("inning");
+const uiRuns = document.getElementById("runs");
+const uiOuts = document.getElementById("outs");
+const uiStrikes = document.getElementById("strikes");
+const uiPitch = document.getElementById("pitchType");
+
+// Sound Synthesizer (Web Audio API)
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSound(type) {
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  const now = audioCtx.currentTime;
+
+  if (type === 'swing') {
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(300, now);
+    osc.frequency.exponentialRampToValueAtTime(80, now + 0.12);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  } else if (type === 'hit') {
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(600, now + 0.15);
+    gain.gain.setValueAtTime(0.3, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  } else if (type === 'homerun') {
+    osc.type = 'sawtooth';
+    [440, 554, 659, 880].forEach((freq, i) => {
+      osc.frequency.setValueAtTime(freq, now + i * 0.1);
+    });
+    gain.gain.setValueAtTime(0.25, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  } else if (type === 'out') {
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.linearRampToValueAtTime(90, now + 0.25);
+    gain.gain.setValueAtTime(0.25, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  } else if (type === 'score') {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(523.25, now);
+    osc.frequency.setValueAtTime(659.25, now + 0.1);
+    gain.gain.setValueAtTime(0.3, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+}
+
+// Game State
+let state = "TITLE"; // TITLE, PITCHING, IN_PLAY, MESSAGE, GAME_OVER
+let messageText = "";
+let messageTimer = 0;
+
+let inning = 1;
+const maxInnings = 3;
+let runs = 0;
+let outs = 0;
+let strikes = 0;
+let bases = [false, false, false]; // 1st, 2nd, 3rd base
+
+// Coordinates
+const HOME = { x: 300, y: 520 };
+const FIRST = { x: 450, y: 370 };
+const SECOND = { x: 300, y: 220 };
+const THIRD = { x: 150, y: 370 };
+const MOUND = { x: 300, y: 375 };
+
+// Entities
+let batter = { x: 268, y: 515, swingTimer: 0 };
+let keys = {};
+
+let ball = {
+  x: MOUND.x, y: MOUND.y, z: 10,
+  vx: 0, vy: 0, vz: 0,
+  type: "FASTBALL",
+  curve: 0,
+  active: false,
+  hit: false,
+  pitchTimer: 60
+};
+
+// AI Fielders
+const baseFielders = [
+  { x: 300, y: 375, role: "P" },  // Pitcher
+  { x: 440, y: 350, role: "1B" }, // 1st
+  { x: 360, y: 240, role: "2B" }, // 2nd
+  { x: 240, y: 240, role: "SS" }, // Shortstop
+  { x: 160, y: 350, role: "3B" }, // 3rd
+  { x: 120, y: 150, role: "LF" }, // Left Field
+  { x: 300, y: 100, role: "CF" }, // Center Field
+  { x: 480, y: 150, role: "RF" }  // Right Field
+];
+let fielders = JSON.parse(JSON.stringify(baseFielders));
+
+// Animated Runners on field
+let activeRunners = [];
+
+// Input Handling
+window.addEventListener("keydown", (e) => {
+  keys[e.code] = true;
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (state === "TITLE" || state === "GAME_OVER") {
+      resetGame();
+    } else if (state === "PITCHING" && batter.swingTimer === 0) {
+      swingBat();
+    }
+  }
+});
+window.addEventListener("keyup", (e) => keys[e.code] = false);
+
+function resetGame() {
+  inning = 1;
+  runs = 0;
+  outs = 0;
+  strikes = 0;
+  bases = [false, false, false];
+  state = "PITCHING";
+  preparePitch();
+  updateUI();
+}
+
+function showMessage(text, duration = 70, nextAction = null) {
+  state = "MESSAGE";
+  messageText = text;
+  messageTimer = duration;
+  ball.nextAction = nextAction;
+}
+
+function preparePitch() {
+  fielders = JSON.parse(JSON.stringify(baseFielders));
+  activeRunners = [];
+  ball.x = MOUND.x;
+  ball.y = MOUND.y;
+  ball.z = 8;
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.vz = 0;
+  ball.active = false;
+  ball.hit = false;
+  ball.pitchTimer = 50;
+  uiPitch.textContent = "WINDUP...";
+}
+
+function throwPitch() {
+  const types = [
+    { name: "FASTBALL", speed: 6.8, curve: 0 },
+    { name: "CURVEBALL", speed: 4.8, curve: 0.08 },
+    { name: "SLIDER", speed: 5.8, curve: -0.06 },
+    { name: "CHANGEUP", speed: 4.0, curve: 0.01 }
+  ];
+  const pick = types[Math.floor(Math.random() * types.length)];
+  ball.type = pick.name;
+  ball.vy = pick.speed;
+  ball.vx = (Math.random() - 0.5) * 0.8 - (pick.curve * 22);
+  ball.curve = pick.curve;
+  ball.active = true;
+  uiPitch.textContent = pick.name;
+}
+
+function swingBat() {
+  batter.swingTimer = 16;
+  playSound('swing');
+
+  if (!ball.active || ball.hit) return;
+
+  // Check distance from sweet spot of bat
+  const batX = batter.x + 32;
+  const batY = batter.y + 5;
+  const dx = ball.x - batX;
+  const dy = ball.y - batY;
+
+  if (Math.abs(dx) < 28 && Math.abs(dy) < 26) {
+    // Contact!
+    ball.hit = true;
+    strikes = 0;
+    state = "IN_PLAY";
+
+    // Timing & angle determine direction and power
+    const timingOffset = dy / 26; // Negative = early (pull left), Positive = late (push right)
+    const power = 7.5 + (1 - Math.abs(dx) / 28) * 5.5;
+
+    ball.vx = timingOffset * 7 + (Math.random() - 0.5) * 2;
+    ball.vy = -power;
+    ball.vz = 5.5 + Math.random() * 3.5; // Launch angle (height)
+
+    // Check Foul Ball (outside 45-degree foul lines)
+    const angle = Math.atan2(HOME.y - (HOME.y + ball.vy * 10), ball.vx * 10);
+    if (angle < Math.PI * 0.24 || angle > Math.PI * 0.76) {
+      playSound('hit');
+      if (strikes < 2) strikes++;
+      updateUI();
+      showMessage("FOUL BALL!", 55, () => {
+        state = "PITCHING";
+        preparePitch();
+      });
+      return;
+    }
+
+    playSound('hit');
+    spawnRunners();
+  }
+}
+
+function spawnRunners() {
+  activeRunners = [{ x: HOME.x, y: HOME.y, target: FIRST }];
+  if (bases[0]) activeRunners.push({ x: FIRST.x, y: FIRST.y, target: SECOND });
+  if (bases[1]) activeRunners.push({ x: SECOND.x, y: SECOND.y, target: THIRD });
+  if (bases[2]) activeRunners.push({ x: THIRD.x, y: THIRD.y, target: HOME });
+}
+
+function advanceRunners(numBases) {
+  let runsScored = 0;
+  let newBases = [false, false, false];
+
+  // Advance existing runners
+  for (let i = 2; i >= 0; i--) {
+    if (bases[i]) {
+      if (i + numBases >= 3) {
+        runsScored++;
+      } else {
+        newBases[i + numBases] = true;
+      }
+    }
+  }
+
+  // Place batter
+  if (numBases >= 4) {
+    runsScored++;
+  } else {
+    newBases[numBases - 1] = true;
+  }
+
+  bases = newBases;
+  if (runsScored > 0) {
+    runs += runsScored;
+    playSound('score');
+  }
+  updateUI();
+}
+
+function recordOut(reason) {
+  outs++;
+  strikes = 0;
+  playSound('out');
+  updateUI();
+
+  if (outs >= 3) {
+    if (inning >= maxInnings) {
+      showMessage(`GAME OVER! FINAL SCORE: ${runs}`, 140, () => {
+        state = "GAME_OVER";
+      });
+    } else {
+      showMessage(`${reason} - END OF INNING ${inning}`, 90, () => {
+        inning++;
+        outs = 0;
+        bases = [false, false, false];
+        updateUI();
+        state = "PITCHING";
+        preparePitch();
+      });
+    }
+  } else {
+    showMessage(reason, 65, () => {
+      state = "PITCHING";
+      preparePitch();
+    });
+  }
+}
+
+function updateUI() {
+  uiInning.textContent = `${inning}/${maxInnings}`;
+  uiRuns.textContent = runs;
+  uiOuts.textContent = outs;
+  uiStrikes.textContent = strikes;
+}
+
+// Main Update Loop
+function update() {
+Use code with caution.
+// Move batter left/right in batter's box
+if (keys["ArrowLeft"] || keys["KeyA"]) batter.x = Math.max(245, batter.x - 3);
+if (keys["ArrowRight"] || keys["KeyD"]) batter.x = Math.min(285, batter.x + 3);
+if (batter.swingTimer > 0) batter.swingTimer--;
+if (state === "MESSAGE") {
+messageTimer--;
+if (messageTimer <= 0 && ball.nextAction) {
+ball.nextAction();
+}
+return;
+}
+if (state === "PITCHING") {
+if (!ball.active) {
+ball.pitchTimer--;
+if (ball.pitchTimer <= 0) throwPitch();
+} else {
+ball.vx += ball.curve;
+ball.x += ball.vx;
+ball.y += ball.vy;
+// Passed home plate
+if (ball.y > 555) {
+ball.active = false;
+// Check if pitch crossed the plate (x between 282 and 318)
+if (ball.x >= 280 && ball.x <= 320) {
+strikes++;
+updateUI();
+if (strikes >= 3) {
+recordOut("STRIKEOUT!");
+} else {
+showMessage(STRIKE ${strikes}!, 45, () => {
+state = "PITCHING";
+preparePitch();
+});
+}
+} else {
+showMessage("BALL (OUTSIDE)", 45, () => {
+state = "PITCHING";
+preparePitch();
+});
+}
+}
+}
+}
+if (state === "IN_PLAY") {
+// Ball physics
+ball.x += ball.vx;
+ball.y += ball.vy;
+ball.z += ball.vz;
+ball.vz -= 0.25; // Gravity
+// Bounce on ground
+if (ball.z <= 0) {
+ball.z = 0;
+if (Math.abs(ball.vz) > 1.2) {
+ball.vz = -ball.vz * 0.5;
+ball.vx *= 0.82;
+ball.vy *= 0.82;
+} else {
+ball.vz = 0;
+ball.vx *= 0.94;
+ball.vy *= 0.94;
+}
+}
+// Move runners
+activeRunners.forEach(r => {
+const dx = r.target.x - r.x;
+const dy = r.target.y - r.y;
+const dist = Math.hypot(dx, dy);
+if (dist > 3) {
+r.x += (dx / dist) * 2.8;
+r.y += (dy / dist) * 2.8;
+}
+});
+// Check Home Run (over outfield fence)
+const distFromHome = Math.hypot(ball.x - HOME.x, ball.y - HOME.y);
+if (distFromHome > 460 && ball.y < 250) {
+playSound('homerun');
+advanceRunners(4);
+showMessage("HOME RUN!!", 95, () => {
+state = "PITCHING";
+preparePitch();
+});
+return;
+}
+// AI Fielders chase ball
+let caught = false;
+fielders.forEach(f => {
+const dx = ball.x - f.x;
+const dy = ball.y - f.y;
+const dist = Math.hypot(dx, dy);
+if (dist > 4) {
+f.x += (dx / dist) * 2.4;
+f.y += (dy / dist) * 2.4;
+}
+// Fielder intercepts ball
+if (dist < 14 && ball.z < 14) {
+caught = true;
+}
+});
+if (caught) {
+if (ball.z > 2) {
+// Caught in the air!
+recordOut("FLY OUT!");
+} else {
+// Ground ball fielded: determine single or out based on distance
+if (distFromHome < 210 && Math.random() < 0.65) {
+recordOut("GROUND OUT!");
+} else {
+advanceRunners(1);
+showMessage("BASE HIT! (SINGLE)", 65, () => {
+state = "PITCHING";
+preparePitch();
+});
+}
+}
+return;
+}
+// Ball stops deep in outfield -> Double or Triple
+if (Math.hypot(ball.vx, ball.vy) < 0.4 && ball.z === 0) {
+const hitType = distFromHome > 340 ? 3 : 2;
+const label = hitType === 3 ? "TRIPLE!!" : "DOUBLE!";
+advanceRunners(hitType);
+showMessage(label, 70, () => {
+state = "PITCHING";
+preparePitch();
+});
+}
+}
+}
+// Drawing Functions (Pixel Art Style)
+function drawPixelPlayer(x, y, jerseyColor, hatColor, hasBat = false, swinging = false) {
+const px = Math.round(x);
+const py = Math.round(y);
+// Shadow
+ctx.fillStyle = "rgba(0,0,0,0.25)";
+ctx.fillRect(px - 7, py + 6, 14, 4);
+// Pants
+ctx.fillStyle = "#f4f4f4";
+ctx.fillRect(px - 5, py, 4, 7);
+ctx.fillRect(px + 1, py, 4, 7);
+// Jersey
+ctx.fillStyle = jerseyColor;
+ctx.fillRect(px - 6, py - 9, 12, 10);
+// Head
+ctx.fillStyle = "#ffccaa";
+ctx.fillRect(px - 5, py - 17, 10, 8);
+// Cap
+ctx.fillStyle = hatColor;
+ctx.fillRect(px - 5, py - 20, 10, 4);
+ctx.fillRect(px - 2, py - 18, 9, 2);
+// Bat
+if (hasBat) {
+ctx.fillStyle = "#d9a066";
+if (swinging) {
+ctx.fillRect(px + 6, py - 8, 28, 5);
+} else {
+ctx.fillRect(px - 8, py - 24, 4, 18);
+}
+}
+}
+function drawField() {
+// Outfield grass stripes
+ctx.fillStyle = "#38b764";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.fillStyle = "#2f9e56";
+for (let i = 0; i < 600; i += 60) {
+ctx.fillRect(0, i, 600, 30);
+}
+// Outfield Warning Track & Wall
+ctx.strokeStyle = "#a77b5b";
+ctx.lineWidth = 22;
+ctx.beginPath();
+ctx.arc(HOME.x, HOME.y, 460, Math.PI * 1.22, Math.PI * 1.78);
+ctx.stroke();
+ctx.strokeStyle = "#29366f";
+ctx.lineWidth = 8;
+ctx.beginPath();
+ctx.arc(HOME.x, HOME.y, 472, Math.PI * 1.22, Math.PI * 1.78);
+ctx.stroke();
+// Infield Dirt Diamond
+ctx.fillStyle = "#d9a066";
+ctx.beginPath();
+ctx.moveTo(HOME.x, HOME.y + 25);
+ctx.lineTo(FIRST.x + 30, FIRST.y);
+ctx.lineTo(SECOND.x, SECOND.y - 30);
+ctx.lineTo(THIRD.x - 30, THIRD.y);
+ctx.closePath();
+ctx.fill();
+// Infield Grass Cutout
+ctx.fillStyle = "#38b764";
+ctx.beginPath();
+ctx.moveTo(HOME.x, HOME.y - 45);
+ctx.lineTo(FIRST.x - 45, FIRST.y);
+ctx.lineTo(SECOND.x, SECOND.y + 45);
+ctx.lineTo(THIRD.x + 45, THIRD.y);
+ctx.closePath();
+ctx.fill();
+// Foul Lines
+ctx.strokeStyle = "#f4f4f4";
+ctx.lineWidth = 3;
+ctx.beginPath();
+ctx.moveTo(HOME.x, HOME.y);
+ctx.lineTo(0, 220);
+ctx.moveTo(HOME.x, HOME.y);
+ctx.lineTo(600, 220);
+ctx.stroke();
+// Pitcher's Mound
+ctx.fillStyle = "#d9a066";
+ctx.beginPath();
+ctx.arc(MOUND.x, MOUND.y, 24, 0, Math.PI * 2);
+ctx.fill();
+ctx.fillStyle = "#f4f4f4";
+ctx.fillRect(MOUND.x - 8, MOUND.y - 2, 16, 4);
+// Bases (Highlight if occupied!)
+const drawBase = (pos, occupied) => {
+ctx.save();
+ctx.translate(pos.x, pos.y);
+ctx.rotate(Math.PI / 4);
+ctx.fillStyle = occupied ? "#ffcd75" : "#f4f4f4";
+ctx.fillRect(-8, -8, 16, 16);
+if (occupied) {
+ctx.strokeStyle = "#b13e53";
+ctx.lineWidth = 2;
+ctx.strokeRect(-8, -8, 16, 16);
+}
+ctx.restore();
+};
+drawBase(FIRST, bases[0]);
+drawBase(SECOND, bases[1]);
+drawBase(THIRD, bases[2]);
+// Home Plate & Strike Zone Box
+ctx.fillStyle = "#f4f4f4";
+ctx.fillRect(HOME.x - 10, HOME.y - 6, 20, 12);
+ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+ctx.lineWidth = 2;
+ctx.strokeRect(HOME.x - 18, HOME.y - 12, 36, 24);
+}
+function draw() {
+drawField();
+// Draw Fielders (Red Team)
+fielders.forEach(f => {
+drawPixelPlayer(f.x, f.y, "#b13e53", "#b13e53");
+});
+// Draw Base Runners (Blue Team)
+if (state === "IN_PLAY") {
+activeRunners.forEach(r => {
+drawPixelPlayer(r.x, r.y, "#3b5dc9", "#3b5dc9");
+});
+} else {
+if (bases[0]) drawPixelPlayer(FIRST.x + 12, FIRST.y - 8, "#3b5dc9", "#3b5dc9");
+if (bases[1]) drawPixelPlayer(SECOND.x + 12, SECOND.y - 8, "#3b5dc9", "#3b5dc9");
+if (bases[2]) drawPixelPlayer(THIRD.x - 12, THIRD.y - 8, "#3b5dc9", "#3b5dc9");
+}
+// Draw Batter (Blue Team)
+drawPixelPlayer(batter.x, batter.y, "#3b5dc9", "#3b5dc9", true, batter.swingTimer > 0);
+// Draw Baseball + Height Shadow
+if (ball.active || state === "IN_PLAY") {
+// Shadow
+ctx.fillStyle = "rgba(0,0,0,0.35)";
+ctx.beginPath();
+ctx.arc(ball.x, ball.y, 4, 0, Math.PI * 2);
+ctx.fill();
+// Ball (scales slightly with height z)
+const radius = 4.5 + ball.z * 0.12;
+ctx.fillStyle = "#ffffff";
+ctx.beginPath();
+ctx.arc(ball.x, ball.y - ball.z, radius, 0, Math.PI * 2);
+ctx.fill();
+ctx.strokeStyle = "#b13e53";
+ctx.lineWidth = 1;
+ctx.stroke();
+}
+// Overlays & Banners
+if (state === "TITLE" || state === "GAME_OVER" || state === "MESSAGE") {
+ctx.fillStyle = "rgba(26, 28, 44, 0.78)";
+ctx.fillRect(80, 250, 440, 100);
+ctx.strokeStyle = "#ffcd75";
+ctx.lineWidth = 4;
+ctx.strokeRect(80, 250, 440, 100);
+ctx.fillStyle = "#ffffff";
+ctx.font = "bold 22px 'Courier New', monospace";
+ctx.textAlign = "center";
+if (state === "TITLE") {
+ctx.fillText("READY TO PLAY BALL!", 300, 292);
+ctx.font = "16px 'Courier New', monospace";
+ctx.fillStyle = "#ffcd75";
+ctx.fillText("PRESS SPACE TO START", 300, 325);
+} else if (state === "GAME_OVER") {
+ctx.fillText(FINAL SCORE: ${runs} RUNS, 300, 292);
+ctx.font = "16px 'Courier New', monospace";
+ctx.fillStyle = "#ffcd75";
+ctx.fillText("PRESS SPACE TO PLAY AGAIN", 300, 325);
+} else if (state === "MESSAGE") {
+ctx.fillStyle = "#ffcd75";
+ctx.fillText(messageText, 300, 308);
+}
+}
+}
+function gameLoop() {
+update();
+draw();
+requestAnimationFrame(gameLoop);
+}
+gameLoop();
